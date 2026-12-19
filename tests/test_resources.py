@@ -451,9 +451,11 @@ def _touching(plan: dict, machine: str) -> list[dict]:
             }
             if machine in ends or machine == activity.get("transporter"):
                 held.append(activity)
-        elif kind == "replenishment":
-            if machine in (activity.get("device"), activity.get("replenisher")):
-                held.append(activity)
+        elif kind == "replenishment" and machine in (
+            activity.get("device"),
+            activity.get("replenisher"),
+        ):
+            held.append(activity)
     return held
 
 
