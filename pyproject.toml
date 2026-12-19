@@ -46,14 +46,25 @@ classifiers = [
 # names a version the behaviour was verified on. tests/test_reservoir.py pins the
 # four properties relied on, so a regression upstream fails loudly rather than
 # silently mis-scheduling.
-# Upper bounds are deliberate. A sibling's minor version is where a
-# specification revision lands, and a revision may reject documents an earlier one
-# accepted: the 0.1 revision removed transform kinds and an output mode and renamed
-# a process marker. Without a cap, an already-published release of this package
-# would pick up the next such sibling and start refusing its own examples. The
-# bounds cannot protect what is already on PyPI without one, which is why they go
-# in now rather than at the first breakage.
-dependencies = ["PyYAML>=6.0", "ortools>=9.15", "ofplang-validate>=0.4.1,<0.5"]
+# No upper bound on `ofplang-validate`, and this is deliberate. A specification
+# revision lands in validate's minor version and may reject documents an earlier
+# one accepted, which is what an upper bound is for -- but a bound in a library
+# propagates into every resolution graph that holds this package. It would stop
+# anything depending on both this and a current validate until this package
+# released again with nothing in it to change, and the diamond that makes is not
+# this package's to impose. `ofp` and `labcode` are applications and keep their
+# bounds, which is where one protects someone: a published release of those would
+# otherwise pick up a revision that refuses its own examples, and only they know
+# which examples those are. Here the floor is the whole statement -- it names the
+# oldest validate whose behaviour this package assumes, and the front door's
+# verdict beyond that is the user's to choose by what they install.
+#
+# The floor moves only when this package needs something new, never because a
+# sibling released. That rule is older than this comment: `ofp` has stated it
+# since its own floors were written, and it is why 0.4.1 is here (the reader
+# needs `output_not_exposed`) while a validate release that only rejects more
+# would not move it at all.
+dependencies = ["PyYAML>=6.0", "ortools>=9.15", "ofplang-validate>=0.4.1"]
 
 [project.urls]
 Homepage = "https://github.com/ofplang/schedule"
