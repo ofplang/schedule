@@ -44,9 +44,10 @@ pip install ofplang-schedule
 Requires Python 3.10+. Runtime dependencies are PyYAML, OR-Tools (the CP-SAT
 solver used by the scheduler), and the sibling
 [`ofplang-validate`](https://pypi.org/project/ofplang-validate/) (pulled in
-automatically), which the CLI's front-door check uses. The scheduler *library*
-never imports validate, so embedders that only call `ofplang.schedule` take no
-validation overhead.
+automatically), which the CLI's front-door check uses and which the workflow
+reader asks as well -- so validate is a hard runtime dependency for embedders too,
+not just for the CLI. Reading a workflow costs one `validate()` pass (0.4-3.5 ms
+for the examples in this repository, once per `schedule()` call, not per node).
 
 For development, install editable with the test extra from a clone:
 
@@ -141,7 +142,10 @@ shaped as it would be from an environment that never declared one — a relaxati
 so it never turns a solvable instance unsolvable. `--no-validate` skips the one-shot `ofplang-validate` front-door
 check of the workflow — use it when the workflow was already validated upstream
 (e.g. by the `ofp` umbrella CLI); `$import` is still resolved, since that is
-structural rather than a validation check. `visualize` renders any §6 execution
+structural rather than a validation check. It does not switch validation off: the
+reader asks validate as well and refuses what its own reading would otherwise
+lose, so such a workflow is still rejected, with the same code, by the library
+instead of by the front door. `visualize` renders any §6 execution
 document — a plan, or the status a finished run produced — as a self-contained
 Gantt chart, either SVG (fixed colours, transparent background, PowerPoint-safe)
 or HTML. `--format` chooses; without it the output is SVG, except that an `-o`

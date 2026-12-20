@@ -14,11 +14,16 @@ logic lives in the library so the CLI cannot drift from it.
 
 `schedule` first runs the workflow through `ofplang-validate` as a one-shot front
 door (extension-tolerant) so a malformed workflow fails with clear diagnostics
-rather than being silently mis-scheduled; the scheduler library itself trusts its
-input. The front door also resolves `$import` (spec §3) and hands the scheduler
-the expanded document, so what was validated is exactly what is scheduled. Pass
-`--no-validate` to skip validation (e.g. when already validated upstream);
-`$import` is still expanded, as that is structural, not a validation check.
+rather than being silently mis-scheduled. The front door also resolves `$import`
+(spec §3) and hands the scheduler the expanded document, so what was validated is
+exactly what is scheduled. Pass `--no-validate` to skip the front door (e.g. when
+already validated upstream); `$import` is still expanded, as that is structural,
+not a validation check.
+
+`--no-validate` does not turn validation off. The reader asks validate again and
+keeps the findings it answers with (`scheduler/guards.py::REFUSED`, D72), so a
+workflow failing one of those is still refused, with the same code -- by the
+library rather than by this front door.
 
 Exit codes:
     0  success (valid, or a plan was produced)
@@ -343,9 +348,10 @@ def _front_door_validate(workflow_path: str) -> dict | None:
     """Validate a workflow as portable v0 before scheduling (spec §2/§3, etc.) and
     return its import-expanded document.
 
-    The scheduler library trusts its input; this CLI front door runs the full
-    ofplang-validate pass once so a malformed workflow fails with clear
-    diagnostics instead of being silently mis-scheduled. Returns the expanded
+    The library refuses only what its own reading would otherwise lose (D72), so
+    this CLI front door runs the full ofplang-validate pass once: every other way
+    a workflow can fail v0 is reported here, and reported before scheduling starts
+    rather than part-way through reading. Returns the expanded
     document (plain dict) when the workflow is valid, so exactly what was
     validated is what gets scheduled (`$import` is resolved here, not re-read
     unexpanded by the library); otherwise prints each error and returns None.
