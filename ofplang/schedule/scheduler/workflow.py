@@ -132,7 +132,14 @@ def parse_workflow(
     # First guard: the shapes this reader would otherwise read *partially*, which is
     # worse than failing -- a workflow with fewer activities than the document says
     # schedules successfully and hides the omission.
-    if not _check_readable(data, diags):
+    #
+    # Not run on a document that still holds a `$import`. Spec 3.2 lets a directive
+    # sit in any mapping, and as an item of any sequence of them, so the guard would
+    # meet one where it expects a type, a node, a binding or a return, and report a
+    # malformed document when the document is only unexpanded. The capability gate
+    # below owns that refusal and answers it with one reason, wherever the directive
+    # sits.
+    if not _contains_import_key(data) and not _check_readable(data, diags):
         return None, diags
 
     # Second guard: everything else. A shape this reader cannot use at all makes it
@@ -256,6 +263,10 @@ def _check_readable(data: dict, diags: Diagnostics) -> bool:
     Each answers with the code `ofplang-validate` gives the same document (design.md
     D60 V1): a value of the wrong YAML kind is `wrong_value_kind`, a node id that is
     not a string `invalid_identifier`.
+
+    `data` is import-expanded: the caller decides a document still holding a
+    `$import` before this runs, because spec 3.2 lets a directive sit in any of the
+    positions walked below and nothing here would read one as what it is.
     """
     ok = True
 
@@ -274,8 +285,6 @@ def _check_readable(data: dict, diags: Diagnostics) -> bool:
     if not isinstance(procs, dict):
         return ok
     for pname, proc in procs.items():
-        if pname == "$import":
-            continue  # an import directive, not a process: the capability gate refuses it
         if not isinstance(proc, dict):
             wrong(f"processes.{pname}", "a mapping")
             continue

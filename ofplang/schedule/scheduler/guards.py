@@ -100,11 +100,19 @@ def check_body(
             return None
         if has_value:
             return "value"
+        # One dot, two parts, and nothing said about what is on either side of it:
+        # `ofplang-validate` reads spec 2.6.1 that way (`references.py::_parse_ref`),
+        # and this reads it the same way so one mistake is not described twice. The
+        # emptiness is deliberately not checked here -- `.t` and `inputs.` parse, and
+        # are then reported as naming nothing, which is the answer validate gives
+        # them. Splitting on every dot rather than the first is what makes
+        # `inputs.t.x` malformed rather than a reference to a port called `t.x`.
         ref = binding.get("from")
-        if not isinstance(ref, str) or ref.count(".") < 1 or not all(ref.split(".", 1)):
+        parts = ref.split(".") if isinstance(ref, str) else []
+        if len(parts) != 2:
             diags.error(v0.MALFORMED_REFERENCE, f"malformed reference {ref!r}", path)
             return None
-        left, right = ref.split(".", 1)
+        left, right = parts
         known = right in inputs if left == "inputs" else right in declared.get(left, ())
         if not known:
             diags.error(v0.UNKNOWN_REFERENCE, f"unresolved reference {ref!r}", path)

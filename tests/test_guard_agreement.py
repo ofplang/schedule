@@ -400,42 +400,27 @@ def test_the_reader_refuses_no_document_validate_accepts(label: str, doc: dict) 
 # --- The reference grammar: two parsers, and where they disagree -----------------
 #
 # A body dataflow reference is `inputs.<port>` or `<node>.<output>` -- one dot,
-# exactly two parts (spec 2.6.1). Three implementations read that sentence:
+# exactly two parts (spec 2.6.1), and nothing said about what sits on either side.
+# `guards.py::check_source` reads it that way because `references.py::_parse_ref`
+# does, which is what makes these forms draw one code rather than two.
 #
-#   validate  `references.py::_parse_ref`  -- `text.split(".")`, exactly two parts
-#   reader    `guards.py::check_source`    -- at least one dot, both halves non-empty,
-#                                             split on the *first* dot
-#   reader    `workflow.py::_parse_ref`    -- any dot at all, split on the first
-#
-# So they disagree about every form that is not simply right or simply dotless, and
-# they disagree in both directions: the reader calls `inputs.t.x` unresolved where
-# validate calls it malformed, and calls `inputs.` malformed where validate calls it
-# unresolved. Both always refuse, so no document is mis-read and no release is forced
-# by this -- but "the two never describe one mistake in two ways" (guards.py's own
-# docstring) is not true today, and these are the forms where it fails.
-#
-# The xfails are strict: whoever makes the reader parse the way validate does will be
-# told to delete them.
-_DIVERGES = "two reference parsers (guards.py vs references.py) read this form differently"
-
-
-def _ref_case(ref: str, *, diverges: bool = False):
-    marks = [pytest.mark.xfail(strict=True, reason=_DIVERGES)] if diverges else []
-    return pytest.param(ref, marks=marks, id=repr(ref))
-
-
+# The forms below are the ones that separate the two readings. Splitting on the
+# first dot instead of on every dot makes `inputs.t.x` a reference to a port called
+# `t.x`, and so unresolved rather than malformed; requiring both halves to be
+# non-empty makes `inputs.` malformed rather than unresolved. The reader used to do
+# both, and so described these mistakes differently from the front door.
 REFERENCE_FORMS = [
-    _ref_case("nodot"),
-    _ref_case(""),
-    _ref_case("inputs.t "),
-    _ref_case("INPUTS.t"),
-    _ref_case(".", diverges=True),
-    _ref_case(".t", diverges=True),
-    _ref_case("inputs.", diverges=True),
-    _ref_case("inputs.t.x", diverges=True),
-    _ref_case("inputs..t", diverges=True),
-    _ref_case("h..r", diverges=True),
-    _ref_case("a.b.c.d", diverges=True),
+    "nodot",
+    "",
+    "inputs.t ",
+    "INPUTS.t",
+    ".",
+    ".t",
+    "inputs.",
+    "inputs.t.x",
+    "inputs..t",
+    "h..r",
+    "a.b.c.d",
 ]
 
 REFERENCE_BASE = """\
@@ -457,10 +442,11 @@ entry: main
 """
 
 
-@pytest.mark.parametrize("ref", REFERENCE_FORMS)
+@pytest.mark.parametrize("ref", REFERENCE_FORMS, ids=repr)
 def test_a_reference_is_refused_with_the_code_validate_gives(ref: str) -> None:
-    """Every ill-formed reference, read by both. Both must refuse -- and with the
-    same code, which is where the two parsers part company."""
+    """Every ill-formed reference, read by both. Both must refuse, and with the same
+    code: `malformed_reference` where the text is not a reference at all,
+    `unknown_reference` where it is one and names nothing."""
     doc = yaml.safe_load(REFERENCE_BASE)
     doc["processes"]["main"]["body"]["nodes"][0]["bind"]["t"] = {"from": ref}
     said, read = _codes(doc)
@@ -478,61 +464,64 @@ def test_the_reference_base_is_valid() -> None:
 
 # --- An unexpanded `$import`: refused as unsupported, never as malformed ----------
 
+# Carries a `types` section, a binding and a `returns` entry, so every position an
+# import can sit in is there to put one in.
 IMPORT_BASE = """\
 spec_version: "0.5"
+types: {Plate: {domain: object}}
 processes:
-  heat: {kind: atomic, inputs: {}, outputs: {r: {type: Float, phase: data}}}
+  heat:
+    kind: atomic
+    inputs: {t: {type: Float, phase: run}}
+    outputs: {r: {type: Float, phase: data}}
   main:
     kind: composite
-    inputs: {}
+    inputs: {t: {type: Float, phase: run}}
     outputs: {r: {type: Float, phase: data}}
     body:
-      nodes: [{id: h, process: heat}]
+      nodes:
+        - {id: h, process: heat, bind: {t: {from: inputs.t}}}
       returns: {r: {from: h.r}}
 entry: main
 """
 
 
-def _with_import(where: str) -> dict:
-    """`IMPORT_BASE` with an import directive at one of the three places spec 3 lets
-    one sit: the `types` section, the `processes` section, and a body node."""
-    doc = yaml.safe_load(IMPORT_BASE)
-    if where == "types":
-        doc["types"] = {"$import": "./fragment.yaml"}
-    elif where == "processes":
-        doc["processes"]["$import"] = "./fragment.yaml"
-    else:
-        doc["processes"]["main"]["body"]["nodes"][0]["$import"] = "./fragment.yaml"
-    return doc
+# Spec 3.2 puts a directive in *any* mapping, and as an item of any sequence of
+# them, so every position the shape guard walks is one it can meet an import in.
+# These are those positions, which is why the reader decides the import before it
+# reads any shape rather than tolerating a directive at each place in turn.
+_IMPORT_POSITIONS = {
+    "top level": lambda d: d.__setitem__("$import", "./fragment.yaml"),
+    "types": lambda d: d.__setitem__("types", {"$import": "./fragment.yaml"}),
+    "processes": lambda d: d["processes"].__setitem__("$import", "./fragment.yaml"),
+    "a process": lambda d: d["processes"]["main"].__setitem__("$import", "./fragment.yaml"),
+    "a body": lambda d: d["processes"]["main"]["body"].__setitem__(
+        "$import", "./fragment.yaml"),
+    "a node list item": lambda d: d["processes"]["main"]["body"]["nodes"].append(
+        {"$import": "./fragment.yaml"}),
+    "a node": lambda d: d["processes"]["main"]["body"]["nodes"][0].__setitem__(
+        "$import", "./fragment.yaml"),
+    "a binding map": lambda d: d["processes"]["main"]["body"]["nodes"][0]["bind"].__setitem__(
+        "$import", "./fragment.yaml"),
+    "a returns map": lambda d: d["processes"]["main"]["body"]["returns"].__setitem__(
+        "$import", "./fragment.yaml"),
+}
 
 
-@pytest.mark.parametrize(
-    "where",
-    [
-        "processes",
-        "node",
-        pytest.param(
-            "types",
-            marks=pytest.mark.xfail(
-                strict=True,
-                reason="`_check_readable` skips a `$import` key under `processes` but "
-                "not under `types`, so it reports the directive as a malformed type "
-                "declaration before the capability gate can say 'expand it first'",
-            ),
-        ),
-    ],
-)
+@pytest.mark.parametrize("where", sorted(_IMPORT_POSITIONS))
 def test_an_unexpanded_import_is_unsupported_not_malformed(where: str) -> None:
     """A document that still holds `$import` is one the reader was handed too early,
-    not a malformed one: validate accepts it (it expands first), and the reader must
-    say so with its own capability code rather than with one of validate's.
+    not a malformed one: validate accepts it (it expands first), so the reader must
+    answer with its own capability code rather than with one of validate's.
 
-    This is the last place the two still disagree about a document validate accepts.
-    It is out of reach of the corpus net above, because an in-memory document holding
-    an import is one validate declines to judge at all."""
-    _workflow, diags = parse_workflow(_with_import(where))
+    Out of reach of the corpus net above, because an in-memory document holding an
+    import is one validate declines to judge at all -- which is also why the reader
+    saying `wrong_value_kind` here went unnoticed."""
+    doc = yaml.safe_load(IMPORT_BASE)
+    _IMPORT_POSITIONS[where](doc)
+    _workflow, diags = parse_workflow(doc)
     codes = {d.code for d in diags.items}
     assert codes == {"unsupported_feature"}, (
-        f"$import under {where}: the reader said {sorted(codes)}; a document that only "
+        f"$import in {where}: the reader said {sorted(codes)}; a document that only "
         "needs expanding must not be reported as malformed v0"
     )
