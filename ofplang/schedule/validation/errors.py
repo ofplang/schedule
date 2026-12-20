@@ -92,9 +92,10 @@ UNSUPPORTED_FEATURE = "unsupported_feature"
 NO_ENTRY_PROCESS = "no_entry_process"
 PROCESS_NOT_DEFINED = "process_not_defined"
 # A composite is (transitively) defined in terms of itself; v0 forbids recursion,
-# so the expander cannot flatten it. Caught defensively because the scheduler does
-# not run ofplang.validate (which would reject it as recursive_process_dependency).
-RECURSIVE_COMPOSITE = "recursive_composite"
+# so the expander cannot flatten it. `ofplang-validate` refuses it first (it is in
+# `guards.REFUSED`), so the expander's own check is defence against an infinite
+# recursion rather than a rule; it answers with validate's code either way.
+RECURSIVE_COMPOSITE = "recursive_process_dependency"
 NO_CAPABILITY = "no_capability"
 # A mode's `input_spots` / `output_spots` names a port the process does not have.
 UNKNOWN_PROCESS_PORT = "unknown_process_port"

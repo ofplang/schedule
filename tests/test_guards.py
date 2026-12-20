@@ -3,16 +3,15 @@
 The reader assumes valid v0 but cannot assume it was given it -- `--no-validate` and API
 callers hand it whatever they have. Where its own reading would then drop something
 without a word (an unbound input, a reference to nothing, an output never returned), it
-stops, and says so with the code `ofplang-validate` gives the same document (D60 V1):
-these tests hold the two to the same words, case by case.
+stops. It does not decide that itself: it runs `ofplang-validate` and keeps the
+findings whose code it answers with (`guards.REFUSED`, design.md D72), so the code it
+gives is validate's own. These tests hold it to that case by case.
 
-Each case names the one code the reader gives, and validate must give it too. Validate
-may say more about the same document -- `object_output_unused` where an unbound Object
-input leaves its producer's Object with no fate, a type finding about a section it would
-not take -- and those are its to say: the reader loses nothing over them. A binding
-that is not a mapping is refused by the reader's shape pass rather than here, with the
-same code validate gives it (`wrong_value_kind`), alongside the other shapes it cannot
-walk.
+Each case names the one code the reader must give for that document. Validate may say
+more about the same document -- `object_output_unused` where an unbound Object input
+leaves its producer's Object with no fate, a type finding about a section it would not
+take -- and those are its to say, outside `REFUSED`: the reader loses nothing over
+them, so they are not echoed here.
 """
 
 from __future__ import annotations

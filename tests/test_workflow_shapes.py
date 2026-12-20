@@ -1,8 +1,9 @@
 """What the workflow reader does with a document that is not shaped as v0 requires.
 
-It assumes valid v0 -- validating is `ofplang-validate`'s job, run once at each CLI's
-front door -- but it cannot assume it was *given* valid v0: `--no-validate` says the
-caller already validated, and a caller holding a document in memory may not have.
+It assumes valid v0 -- deciding what is valid v0 is `ofplang-validate`'s job -- but it
+cannot assume it was *given* valid v0: `--no-validate` says the caller already
+validated, and a caller holding a document in memory may not have. So it runs validate
+itself and keeps the findings whose code it answers with (`guards.REFUSED`).
 
 Two outcomes are unacceptable and are what these tests pin. Raising, because the
 function's contract is to return diagnostics and both CLIs catch only `YAMLError`, so
@@ -10,8 +11,10 @@ an exception arrives as a traceback. And reading the document *partially*, becau
 workflow with fewer activities than the document describes schedules successfully and
 says nothing about what it dropped.
 
-A shape caught where it is answers with the code `ofplang-validate` gives the same
-document (design.md D60 V1), so the two never describe one mistake in two ways.
+Every refusal here is one validate made, at the position validate gives it, so the two
+cannot describe one mistake in two ways (design.md D60 V1, D72). A document may draw
+more than one: the shape that was mutated, and then the references that no longer name
+anything. Each case below pins the first, which is the cause.
 """
 
 from __future__ import annotations
@@ -58,13 +61,28 @@ VALID = {
     "entry": "main",
 }
 
-# Shapes the reader would otherwise read partially: it carries on with less than the
-# document holds. Each names the position the diagnostic must point at, and is
-# `wrong_value_kind` there unless it names another code.
-READ_PARTIALLY = {
+# Shapes the reader would otherwise read partially -- it carries on with less than
+# the document holds -- or could not read at all. Before validate decided conformance
+# here, the second group raised and was translated into one `wrong_type` finding; now
+# both groups are answered the same way, with the code and position validate gives.
+#
+# Each names the position the first diagnostic must point at, and is `wrong_value_kind`
+# there unless it names another code.
+MALFORMED = {
     "a type definition": ("types.Cup", lambda d: d["types"].__setitem__("Cup", "x")),
+    "the types map": ("types", lambda d: d.__setitem__("types", "x")),
     "the entry process": ("processes.main", lambda d: d["processes"].__setitem__("main", "x")),
     "an atomic process": ("processes.make", lambda d: d["processes"].__setitem__("make", "x")),
+    "the processes map": ("processes", lambda d: d.__setitem__("processes", "x")),
+    "the entry name": ("entry", lambda d: d.__setitem__("entry", ["main"])),
+    "a port map": (
+        "processes.make.outputs",
+        lambda d: d["processes"]["make"].__setitem__("outputs", "x"),
+    ),
+    "a port declaration": (
+        "processes.make.outputs.o",
+        lambda d: d["processes"]["make"]["outputs"].__setitem__("o", "x"),
+    ),
     "a body": (
         "processes.main.body",
         lambda d: d["processes"]["main"].__setitem__("body", "x"),
@@ -90,6 +108,11 @@ READ_PARTIALLY = {
         lambda d: d["processes"]["main"]["body"]["nodes"][0].__setitem__("id", 5),
         "invalid_identifier",
     ),
+    "a node kind": (
+        "processes.main.body.nodes[0].kind",
+        lambda d: d["processes"]["main"]["body"]["nodes"][0].__setitem__("kind", ["m"]),
+        "section_not_valid_for_kind",
+    ),
     "a binding section": (
         "processes.main.body.nodes[1].state",
         lambda d: d["processes"]["main"]["body"]["nodes"][1].__setitem__("state", "x"),
@@ -108,16 +131,6 @@ READ_PARTIALLY = {
     ),
 }
 
-# Shapes the reader cannot use at all: it would raise, and the translation reports it.
-UNREADABLE = {
-    "types": lambda d: d.__setitem__("types", "x"),
-    "processes": lambda d: d.__setitem__("processes", "x"),
-    "the entry name": lambda d: d.__setitem__("entry", ["main"]),
-    "a port map": lambda d: d["processes"]["make"].__setitem__("outputs", "x"),
-    "a port declaration": lambda d: d["processes"]["make"]["outputs"].__setitem__("o", "x"),
-    "a node kind": lambda d: d["processes"]["main"]["body"]["nodes"][0].__setitem__("kind", ["m"]),
-}
-
 
 def _mutated(mutate) -> dict:
     doc = copy.deepcopy(VALID)
@@ -131,42 +144,47 @@ def test_the_valid_document_parses() -> None:
     assert len(workflow.activities) == 2
 
 
-@pytest.mark.parametrize("what", sorted(READ_PARTIALLY))
-def test_a_partially_readable_shape_is_reported_at_its_position(what: str) -> None:
-    path, mutate, *code = READ_PARTIALLY[what]
+@pytest.mark.parametrize("what", sorted(MALFORMED))
+def test_a_malformed_shape_is_reported_at_its_position(what: str) -> None:
+    path, mutate, *code = MALFORMED[what]
     workflow, diags = parse_workflow(_mutated(mutate))
     assert workflow is None, f"{what}: a partially read document must not be scheduled"
-    assert [d.code for d in diags.items] == [code[0] if code else "wrong_value_kind"]
-    assert diags.items[0].path == path
+    assert diags.items, f"{what}: a malformed document must produce a diagnostic"
+    first = diags.items[0]
+    assert (first.code, first.path) == (code[0] if code else "wrong_value_kind", path)
 
 
-@pytest.mark.parametrize("what", sorted(READ_PARTIALLY))
+@pytest.mark.parametrize("what", sorted(MALFORMED))
 def test_it_answers_with_the_code_validate_gives(what: str) -> None:
-    _path, mutate, *_ = READ_PARTIALLY[what]
+    _path, mutate, *_ = MALFORMED[what]
     _, diags = parse_workflow(_mutated(mutate))
     by_validate = {d.code for d in validate(_mutated(mutate)).diagnostics}
     assert {d.code for d in diags.items} <= by_validate, (what, by_validate)
 
 
-@pytest.mark.parametrize("what", sorted(UNREADABLE))
-def test_an_unreadable_shape_becomes_a_diagnostic(what: str) -> None:
-    workflow, diags = parse_workflow(_mutated(UNREADABLE[what]))
+@pytest.mark.parametrize("what", sorted(MALFORMED))
+def test_no_malformed_shape_raises(what: str) -> None:
+    """None of these may raise, and none may pass silently."""
+    _path, mutate, *_ = MALFORMED[what]
+    workflow, diags = parse_workflow(_mutated(mutate))  # must not raise
+    assert diags.items
     assert workflow is None
-    codes = {d.code for d in diags.items}
-    assert "wrong_type" in codes
-    # The exception's own type and text survive into the message, so a genuine bug in
-    # the reader is not disguised as a malformed document.
-    message = next(d.message for d in diags.items if d.code == "wrong_type")
-    assert "Error" in message or "error" in message
 
 
-def test_every_malformed_shape_is_answered_with_diagnostics() -> None:
-    """The whole survey at once: none of these may raise, and none may pass silently."""
-    shapes = [entry[1] for entry in READ_PARTIALLY.values()] + list(UNREADABLE.values())
-    for mutate in shapes:
-        workflow, diags = parse_workflow(_mutated(mutate))  # must not raise
-        assert diags.items, "a malformed document must produce a diagnostic"
-        assert workflow is None
+def test_a_value_yaml_cannot_spell_becomes_a_diagnostic() -> None:
+    """The one refusal with no `ofplang-validate` code to answer with.
+
+    A caller holding a document in memory can put a value in it that no v0 document
+    could hold. Validate will not judge such a document -- it raises -- and this
+    function's contract is to answer with diagnostics, so the refusal keeps this
+    package's own code. The offending position survives into the message.
+    """
+    doc = copy.deepcopy(VALID)
+    doc["processes"]["make"]["outputs"]["o"]["type"] = {"Cup"}  # a set
+    workflow, diags = parse_workflow(doc)
+    assert workflow is None
+    assert [d.code for d in diags.items] == ["wrong_type"]
+    assert "processes.make.outputs.o" in diags.items[0].message
 
 
 def test_a_do_while_is_read_now_and_refused_by_what_it_breaks() -> None:

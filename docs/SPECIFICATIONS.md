@@ -2356,20 +2356,27 @@ kinds, type domains, per-port Object-bearing-ness).
 **Who checks what.** Three kinds of check, three owners, across the toolchain:
 
 1. **Is the workflow valid v0** (structure, types, references, linearity, phase) —
-   `ofplang.validate` alone. The CLIs run it once at their front door; the library
-   API (`schedule`, `schedule_jobs`) does not, and `--no-validate` skips it.
+   `ofplang.validate` alone. The CLIs run it once at their front door; the reader
+   runs it again on the document it is handed, keeping only the findings it answers
+   with (below). `--no-validate` skips the front door, not the reader.
 2. **Can this scheduler plan it** (the supported subset §2, lengths known before the
    run, `interface` bindings, solvability) — this package, §9.3.
 3. **Are the values right at run time** (a value's type, contracts, an `each` length
    only a value shows) — the runner (`ofplang-run`).
 
 The scheduler reads the workflow **assuming it is valid v0, without assuming it was
-given valid v0**. It does not re-validate. But where its own reading would otherwise
-drop something without a word -- a binding it cannot resolve, an input nothing binds,
-an output never returned -- it refuses instead, and answers with **the code
-`ofplang.validate` gives the same document** (§10.4), so the two never describe one
-mistake in two ways. It checks those points and no others: completeness is
-`ofplang.validate`'s.
+given valid v0**: the library API (`schedule`, `schedule_jobs`) and `--no-validate`
+both hand it whatever the caller has. Where its own reading would otherwise drop
+something without a word -- a binding it cannot resolve, an input nothing binds, an
+output never returned -- it refuses instead.
+
+It does not decide that itself. It asks `ofplang.validate` and keeps the findings
+whose code is in its refusal vocabulary (`scheduler/guards.py::REFUSED`, §10.4): the
+codes naming something its reading would lose. So the code it gives is validate's own
+and the two cannot describe one mistake in two ways, nor disagree about a document.
+A finding outside that vocabulary is validate's to report at the front door and not
+the reader's -- it reads and plans such a document, which is the narrower of the two
+directions and the safe one. Completeness remains `ofplang.validate`'s.
 
 ### 9.1 Schema validator — the environment definition (shape only)
 
@@ -2524,7 +2531,7 @@ into the atomic, in-scope invocations it will run and validates the capability o
 each. Existence, atomic-ness, and scope (§2) hold by construction for those
 invocations (an atomic process with an
 Object-bearing Array port is diagnosed separately as `unsupported_feature`, a
-recursive composite definition as `recursive_composite`, and a traversal whose length
+recursive composite definition as `recursive_process_dependency`, and a traversal whose length
 is not known before the run as `array_length_unknown` / `each_length_mismatch`, none
 being scheduled). Capabilities declared in the
 environment for processes the workflow never invokes are not checked.
@@ -2848,12 +2855,12 @@ building the solver instance. Severity is `error` unless marked *warning*.
 | `section_not_valid_for_kind` | a binding section the node's kind does not take, which the reader would not read (§9) |
 | `literal_on_object_port` | a literal bound to an Object-bearing port: it names no Object to move (§9) |
 | `missing_each_source` | a `map` / `fold` with no `each` source (§9) |
-| `wrong_value_kind`, `invalid_identifier` | a part of the workflow the reader walks that is not shaped as v0 says — a type definition, a process, a body, a node list, a node, a binding section or entry, `returns` or one of its entries that is not a mapping or a sequence as required (`wrong_value_kind`), a node id that is not a string (`invalid_identifier`): read past, it would leave something out (§9). A workflow that cannot be read at all past these is `wrong_type`, with the reader's own reason |
+| `wrong_value_kind`, `invalid_identifier` | a part of the workflow the reader walks that is not shaped as v0 says — a type definition, a process, a body, a node list, a node, a binding section or entry, `returns` or one of its entries that is not a mapping or a sequence as required (`wrong_value_kind`), a node id that is not a string (`invalid_identifier`): read past, it would leave something out (§9). A document holding a value no v0 document could hold, which `ofplang-validate` will not judge, is `wrong_type`, with the reader's own reason |
 | `missing_required_key`, `invalid_output_mode`, `output_not_listed`, `object_output_bad_mode`, `noncarry_object_output_unlisted` | a `fold`'s `outputs` that would leave an Object unaccounted for (v0 18.1, 21): an entry with no mode, a mode other than carry / collect / drop, an Object-bearing output not listed, one dropped, or no section where a non-carry Object-bearing output needs one (§9) |
 | `output_not_returned`, `return_port_not_found` | a composite's `returns` and its output ports do not correspond one to one (v0 12.3, revision 0.5): an output with no entry, an entry naming no output (§9) |
-| `no_entry_process` | the workflow has no resolvable entry process |
+| `no_entry_process`, `unknown_entry_process` | the workflow names no entry process, or names one it does not define |
 | `process_not_defined` | a node invokes, or an arc references, a process/node not defined in the workflow |
-| `recursive_composite` | a composite is (transitively) defined in terms of itself; v0 forbids recursion |
+| `recursive_process_dependency` | a composite is (transitively) defined in terms of itself; v0 forbids recursion. `ofplang-validate`'s code and `ofplang-validate`'s refusal; the reader's own check is defence against an infinite recursion |
 | `no_capability` | an invoked atomic process has no capability (or no modes) in the environment |
 | `unknown_process_port` | a mode's `input_spots` / `output_spots` names a port the process does not have |
 | `wrong_port_direction` | a port is mapped on the wrong side (an output under `input_spots`, or an input under `output_spots`) |

@@ -29,7 +29,7 @@ processes:
     kind: atomic
     inputs:  { plate: { type: Sample, phase: data } }
     outputs: { out:   { type: Sample, phase: data } }
-    objects: { transform: [inputs.plate, outputs.out] }
+    objects: { map: {outputs.out: inputs.plate} }
   main:
     kind: composite
     inputs:  { sample: { type: Sample, phase: data } }
@@ -209,7 +209,7 @@ processes:
     kind: atomic
     inputs:  { plate: { type: Sample, phase: data }, knob: { type: Int, phase: data } }
     outputs: { out:   { type: Sample, phase: data } }
-    objects: { transform: [inputs.plate, outputs.out] }
+    objects: { map: {outputs.out: inputs.plate} }
   main:
     kind: composite
     inputs:  { sample: { type: Sample, phase: data }, knob: { type: Int, phase: data } }
@@ -245,7 +245,7 @@ processes:
     kind: atomic
     inputs:  { a: { type: Sample, phase: data }, b: { type: Sample, phase: data } }
     outputs: { out: { type: Sample, phase: data } }
-    objects: { consume: [inputs.b], transform: [inputs.a, outputs.out] }
+    objects: { consume: [inputs.b], map: {outputs.out: inputs.a} }
   main:
     kind: composite
     inputs:  { s1: { type: Sample, phase: data }, s2: { type: Sample, phase: data } }

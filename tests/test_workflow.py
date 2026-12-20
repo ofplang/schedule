@@ -168,7 +168,7 @@ processes:
     outputs:
       plate_out: {type: Sample, phase: data}
       reading: {type: Reading, phase: data}
-    objects: {transform: [inputs.plate, outputs.plate_out]}
+    objects: {map: {outputs.plate_out: inputs.plate}}
   analyze:
     kind: atomic
     inputs:
@@ -226,7 +226,7 @@ processes:
     outputs:
       plate_out: {type: Sample, phase: data}
       reading: {type: Reading, phase: data}
-    objects: {transform: [inputs.plate, outputs.plate_out]}
+    objects: {map: {outputs.plate_out: inputs.plate}}
   analyze:
     kind: atomic
     inputs: {reading: {type: Reading, phase: data}}
@@ -464,7 +464,9 @@ def test_pure_data_pass_through_and_literal_returns_are_recorded(tmp_path):
 
 
 def test_recursive_composite_is_reported(tmp_path):
-    # `loop` invokes itself -> the expander must stop and report, not recurse.
+    # `loop` invokes itself -> the reader must stop and report, not recurse. The
+    # refusal is `ofplang-validate`'s (recursive_process_dependency), and the
+    # expander's own check answers with the same code if it is ever reached.
     doc = tmp_path / "recursive.yaml"
     doc.write_text(
         "processes:\n"
@@ -478,7 +480,7 @@ def test_recursive_composite_is_reported(tmp_path):
         encoding="utf-8",
     )
     wf, diags = parse_workflow(doc)
-    assert "recursive_composite" in {d.code for d in _errors(diags)}
+    assert "recursive_process_dependency" in {d.code for d in _errors(diags)}
 
 
 def test_a_do_while_carrying_no_object_it_makes_is_refused(tmp_path):
@@ -627,7 +629,7 @@ processes:
     outputs:
       plate_out: {type: Sample, phase: data}
       volumes: {type: "Array<Float[uL]>", phase: data}
-    objects: {transform: [inputs.plate, outputs.plate_out]}
+    objects: {map: {outputs.plate_out: inputs.plate}}
   main:
     kind: composite
     inputs:

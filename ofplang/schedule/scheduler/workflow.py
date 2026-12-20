@@ -31,11 +31,13 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import yaml
+from ofplang.validate import EXTENSION_TOLERANT
 from ofplang.validate import errors as v0
+from ofplang.validate import validate as validate_v0
 
 from ofplang.schedule.core.diagnostics import Diagnostics
 from ofplang.schedule.core.identifiers import format_node_path
-from ofplang.schedule.scheduler.guards import check_body
+from ofplang.schedule.scheduler.guards import REFUSED
 from ofplang.schedule.scheduler.model import (
     GATE_IN,
     GATE_OUT,
@@ -116,9 +118,11 @@ def parse_workflow(
     This reader assumes valid v0 -- validating a workflow is `ofplang-validate`'s job,
     and both CLIs run it at their front door. What it does not assume is that it was
     *given* valid v0: `--no-validate` says the caller already validated, and a caller
-    holding a document in memory may not have. Two guards keep that from turning into
-    something worse than a diagnostic (see `_check_readable` and the translation
-    below).
+    holding a document in memory may not have. So it asks validate itself, and keeps
+    the findings it answers with (`guards.REFUSED`); it does not judge conformance on
+    its own, so it cannot disagree with the front door about a document. Two further
+    guards keep the rest from turning into something worse than a diagnostic (the
+    `$import` decision below, and the translation after it).
     """
     diags = Diagnostics()
     if isinstance(source, dict):
@@ -129,18 +133,31 @@ def parse_workflow(
         diags.error(v0.WRONG_VALUE_KIND, "workflow must be a mapping")
         return None, diags
 
-    # First guard: the shapes this reader would otherwise read *partially*, which is
-    # worse than failing -- a workflow with fewer activities than the document says
-    # schedules successfully and hides the omission.
+    # First guard: v0 conformance, which this reader does not decide. It runs
+    # `ofplang-validate` and keeps the findings whose code it answers with -- the
+    # ones naming something its own reading would otherwise drop or guess at. A
+    # document drawing only other findings is read and planned; the front door is
+    # what refuses it.
     #
-    # Not run on a document that still holds a `$import`. Spec 3.2 lets a directive
-    # sit in any mapping, and as an item of any sequence of them, so the guard would
-    # meet one where it expects a type, a node, a binding or a return, and report a
-    # malformed document when the document is only unexpanded. The capability gate
-    # below owns that refusal and answers it with one reason, wherever the directive
-    # sits.
-    if not _contains_import_key(data) and not _check_readable(data, diags):
-        return None, diags
+    # Not run on a document that still holds a `$import`: validate refuses to judge
+    # an unexpanded document in memory, and the capability gate below owns that
+    # refusal anyway, with one reason wherever spec 3.2 lets the directive sit.
+    if not _contains_import_key(data):
+        try:
+            verdict = validate_v0(data, mode=EXTENSION_TOLERANT)
+        except ValueError as exc:
+            # The document holds a value YAML cannot spell, so validate will not judge
+            # it. That is a caller error rather than a malformed workflow, but this
+            # function's contract is to answer with diagnostics, not to raise.
+            diags.error(errors.WRONG_TYPE, f"workflow could not be read: {exc}")
+            return None, diags
+        for d in verdict.diagnostics:
+            if d.severity == "error" and d.code in REFUSED:
+                # validate leaves a document-level finding's path unset; this package
+                # spells that as the empty string.
+                diags.error(d.code, d.message, d.path or "")
+        if diags.items:
+            return None, diags
 
     # Second guard: everything else. A shape this reader cannot use at all makes it
     # raise, and an exception escaping a function whose contract is "returns
@@ -246,91 +263,6 @@ def _typed(value):
     return (0, value)
 
 
-def _check_readable(data: dict, diags: Diagnostics) -> bool:
-    """Report the shapes that would otherwise be read partially, and say whether the
-    document is worth reading at all.
-
-    Only those: a shape this reader *cannot* read raises, and the caller translates
-    that. What is caught here is where it would carry on with less than the document
-    holds -- a type whose domain it cannot see (so an Object silently counts as Pure
-    Data and its transport arc disappears), a body or a node list it cannot walk (so
-    the workflow comes out with no activities in it), a node without an id, a binding
-    or a return whose source it cannot read (so a connection silently is not one).
-
-    Every finding is collected in one pass: these are independent positions, not one
-    error and its consequences.
-
-    Each answers with the code `ofplang-validate` gives the same document (design.md
-    D60 V1): a value of the wrong YAML kind is `wrong_value_kind`, a node id that is
-    not a string `invalid_identifier`.
-
-    `data` is import-expanded: the caller decides a document still holding a
-    `$import` before this runs, because spec 3.2 lets a directive sit in any of the
-    positions walked below and nothing here would read one as what it is.
-    """
-    ok = True
-
-    def wrong(path: str, what: str, code: str = v0.WRONG_VALUE_KIND) -> None:
-        nonlocal ok
-        diags.error(code, f"{path} must be {what}", path)
-        ok = False
-
-    types = data.get("types")
-    if isinstance(types, dict):
-        for tname, spec in types.items():
-            if not isinstance(spec, dict):
-                wrong(f"types.{tname}", "a mapping (its domain decides Object-bearing)")
-
-    procs = data.get("processes")
-    if not isinstance(procs, dict):
-        return ok
-    for pname, proc in procs.items():
-        if not isinstance(proc, dict):
-            wrong(f"processes.{pname}", "a mapping")
-            continue
-        body = proc.get("body")
-        if body is None:
-            continue
-        base = f"processes.{pname}.body"
-        if not isinstance(body, dict):
-            wrong(base, "a mapping")
-            continue
-        nodes = body.get("nodes")
-        if nodes is not None and not isinstance(nodes, list):
-            wrong(f"{base}.nodes", "a sequence")
-        elif isinstance(nodes, list):
-            for i, node in enumerate(nodes):
-                npath = f"{base}.nodes[{i}]"
-                if not isinstance(node, dict):
-                    wrong(npath, "a mapping")
-                    continue
-                if not isinstance(node.get("id"), str):
-                    wrong(f"{npath}.id", "a string (a node is keyed by its id)",
-                          v0.INVALID_IDENTIFIER)
-                # A branch's arms and its condition: read to decide and expand the arm.
-                for key in ("then", "else", "condition"):
-                    if key in node and not isinstance(node.get(key), dict):
-                        wrong(f"{npath}.{key}", "a mapping")
-                for section in ("state", "bind", "each", "carry"):
-                    entries = node.get(section)
-                    if entries is None:
-                        continue
-                    if not isinstance(entries, dict):
-                        wrong(f"{npath}.{section}", "a mapping")
-                        continue
-                    for port, binding in entries.items():
-                        if not isinstance(binding, dict):
-                            wrong(f"{npath}.{section}.{port}", "a mapping")
-        returns = body.get("returns")
-        if isinstance(returns, dict):
-            for rname, ret in returns.items():
-                if not isinstance(ret, dict):
-                    wrong(f"{base}.returns.{rname}", "a mapping")
-        elif returns is not None:
-            wrong(f"{base}.returns", "a mapping")
-    return ok
-
-
 def _read_workflow(
     data: dict, diags: Diagnostics, interface: dict | None = None, expansion: dict | None = None,
     assume: str | None = None,
@@ -379,9 +311,17 @@ def _read_workflow(
         if isinstance(proc, dict) and proc.get("kind") == "atomic":
             atomic[name] = _atomic_signature(name, proc, domains)
 
+    # Both halves are `ofplang-validate`'s to decide, and `guards.REFUSED` holds its
+    # codes for them, so a document reaching here has an entry that resolves. Kept
+    # because there is nothing to expand without one, and answered with the same two
+    # codes validate uses: no entry at all, or an entry naming no process.
     entry = data.get("entry") or ("main" if "main" in procs else None)
-    if entry is None or entry not in procs:
-        diags.error(errors.NO_ENTRY_PROCESS, "workflow has no entry process")
+    if entry is None:
+        diags.error(v0.NO_ENTRY_PROCESS, "workflow has no entry process")
+        return None, diags
+    if entry not in procs:
+        diags.error(v0.UNKNOWN_ENTRY_PROCESS,
+                    f"entry {entry!r} is not a process this workflow defines")
         return None, diags
 
     entry_proc = procs[entry]
@@ -1115,8 +1055,6 @@ class _Expander:
         self.structured: dict[NodePath, dict] = {}
         # Atomic process -> whether it can be planned (see `_plannable`), decided once.
         self.plannable: dict[str, bool] = {}
-        # Composites whose body `guards` has checked: once each, however often invoked.
-        self.guarded: set[str] = set()
 
     def expand(
         self, comp: dict, prefix: NodePath, inputs_env: dict, stack: tuple[str, ...]
@@ -1125,16 +1063,11 @@ class _Expander:
         `prefix`. `inputs_env` maps this composite's input ports to their producer
         (resolved in the enclosing scope); `stack` is the chain of composite process
         names currently open, used to catch recursive definitions."""
-        # What this body binds and returns, checked once per composite before any of it
-        # is read (`guards`): the reading below drops what it cannot resolve, and a
-        # document that would have it drop something is refused instead (D60 Q2).
-        name = stack[-1]
-        if name not in self.guarded:
-            self.guarded.add(name)
-            check_body(
-                name, comp, self.procs,
-                lambda type_expr: _object_bearing(type_expr, self.domains), self.diags,
-            )
+        # What this body binds and returns was settled before any of it was read, by
+        # `ofplang-validate` (`guards.REFUSED`): a document whose reading would drop
+        # something never reaches here (D60 Q2, D72). So the reading below may assume
+        # every reference resolves, and simply drops what it cannot -- which is now
+        # only a shape validate has no rule for.
         siblings = _body_nodes(comp)
         for node in siblings.values():
             self._expand_node(node, prefix, inputs_env, siblings, stack)
@@ -1677,8 +1610,6 @@ class _Expander:
         carry, bind = resolved("carry"), resolved("bind")
         target_outputs = self.procs[pname].get("outputs") or {}
         modes = self._loop_modes(path, node, set(carry), target_outputs)
-        if modes is None:
-            return {}
         # The carried Objects: decided only during the run, each one is moved into a
         # holding gate at the end of every invocation (design.md D66), where the next
         # invocation takes it from and where it leaves the loop from.
@@ -1834,70 +1765,21 @@ class _Expander:
         self.structured[path] = outputs
         return outputs
 
-    def _loop_modes(self, path, node, carry: set, target_outputs: dict) -> dict | None:
+    def _loop_modes(self, path, node, carry: set, target_outputs: dict) -> dict:
         """Each target output's mode (v0 19.1, 19.2): `outputs` explicit and complete,
-        or else carry outputs as `carry` and every other one dropped. Refused where the
-        reading would drop what the document says to keep, with ofplang-validate's code:
-        a non-carry Object-bearing output, an entry with no mode or one `do_while`
-        does not take, a listing that is not complete, a carry not listed as `carry`,
-        and `exhausted` listed (it is the node's own, never listed)."""
-        where = f"do_while node {format_node_path(path)!r}"
-        objects = {
-            port for port, spec in target_outputs.items()
-            if _object_bearing(str((spec or {}).get("type", "")), self.domains)
-        }
-        if objects - carry:
-            self.diags.error(
-                v0.NONCARRY_OBJECT_OUTPUT_IN_DO_WHILE,
-                f"{where}: its target's Object-bearing output(s) {sorted(objects - carry)} "
-                "are not carried, which do_while forbids (spec 19)",
-            )
-            return None
+        or else carry outputs as `carry` and every other one dropped.
+
+        What makes a mode wrong here -- a non-carry Object-bearing output, an entry
+        with no mode or one `do_while` does not take, a listing that is not complete,
+        a carry not listed as `carry`, `exhausted` listed -- is decided by
+        `ofplang-validate` before any of this is read (`guards.REFUSED`). So this
+        reads the modes off a document already known to state them, and states no
+        rule of its own.
+        """
         section = node.get("outputs")
         if not isinstance(section, dict):
             return {port: ("carry" if port in carry else "drop") for port in target_outputs}
-        if _EXHAUSTED in section:
-            self.diags.error(
-                v0.RESERVED_OUTPUT_LISTED,
-                f"{where}: {_EXHAUSTED!r} is the node's own output and is never listed",
-            )
-            return None
-        modes = {}
-        for port, spec in section.items():
-            if isinstance(spec, dict) and "mode" not in spec:
-                self.diags.error(
-                    v0.MISSING_REQUIRED_KEY,
-                    f"{where}: output {port!r} has no mode; a listed output says carry, "
-                    "collect or drop (spec 21)",
-                )
-                return None
-            mode = spec.get("mode") if isinstance(spec, dict) else None
-            if mode not in ("carry", "collect", "drop") or (
-                mode == "carry" and port not in carry
-            ):
-                self.diags.error(
-                    v0.INVALID_OUTPUT_MODE,
-                    f"{where}: output {port!r} has no mode do_while takes for it (19.1)",
-                )
-                return None
-            modes[port] = mode
-        for port in target_outputs:
-            if port not in modes:
-                self.diags.error(
-                    v0.OUTPUT_NOT_LISTED,
-                    f"{where}: its target's output {port!r} is not listed in the outputs "
-                    "section, which lists every one (19.1)",
-                )
-                return None
-        for port in carry:
-            if modes.get(port) != "carry":
-                self.diags.error(
-                    v0.CARRY_OUTPUT_NOT_CARRY_MODE,
-                    f"{where}: carried output {port!r} is listed as {modes.get(port)!r}; a "
-                    "carry is exposed as carry (19.1)",
-                )
-                return None
-        return modes
+        return {port: section[port]["mode"] for port in target_outputs}
 
     def _expand_map(self, path, pname, each, bind, length, stack) -> dict:
         """`map` (§17): invocation `i` gets element `i` of every `each` source and the
@@ -1930,8 +1812,6 @@ class _Expander:
         way."""
         target_outputs = self.procs[pname].get("outputs") or {}
         modes = self._fold_modes(path, node, set(carry), target_outputs)
-        if modes is None:
-            return {}
         carried_objects = {
             port for port in carry
             if _object_bearing(str((target_outputs.get(port) or {}).get("type", "")),
@@ -1957,71 +1837,23 @@ class _Expander:
                 result[port] = _Gathered(tuple(collected[port]))
         return result
 
-    def _fold_modes(self, path, node, carry: set, target_outputs: dict) -> dict | None:
-        """Each target output's mode (§18.1). An `outputs` section is explicit and
-        complete; without one (§18.2) a carry output is `carry`, a Pure Data one is
-        dropped, and an Object-bearing one makes the section required -- a document
-        without it is not valid v0, and guessing a mode for an Object would plan it to
-        go somewhere the document never said.
+    def _fold_modes(self, path, node, carry: set, target_outputs: dict) -> dict:
+        """Each target output's mode (18.1). An `outputs` section is explicit and
+        complete; without one (18.2) a carry output is `carry` and every other one is
+        dropped.
 
-        The same holds of a section that is there but does not say what an Object does:
-        an Object-bearing output left out of it, written without a mode, or dropped
-        (§18.1 rules 6, 7, 9). Reading any of those as `drop` would plan the Objects to
-        vanish without a word, so each is refused as the invalid document it is."""
-        where = f"fold node {format_node_path(path)!r}"
+        A section that does not say what becomes of an Object -- an Object-bearing
+        output left out of it, written without a mode, or dropped (18.1 rules 6, 7,
+        9) -- and a document that needs a section and has none, are decided by
+        `ofplang-validate` before any of this is read (`guards.REFUSED`). Reading any
+        of them as `drop` would plan the Objects to vanish without a word, which is
+        why they are refused; but they are refused there, not here, so this reads the
+        modes off a document already known to state them.
+        """
         section = node.get("outputs")
-        if isinstance(section, dict):
-            modes = {}
-            for port, spec in section.items():
-                mode = spec.get("mode") if isinstance(spec, dict) else None
-                if isinstance(spec, dict) and "mode" not in spec:
-                    self.diags.error(
-                        v0.MISSING_REQUIRED_KEY,
-                        f"{where}: output {port!r} has no mode; a listed output says "
-                        "carry, collect or drop (spec 21)",
-                    )
-                    return None
-                if mode not in ("carry", "collect", "drop"):
-                    self.diags.error(
-                        v0.INVALID_OUTPUT_MODE,
-                        f"{where}: output {port!r} has no mode carry, collect or drop (§18.1)",
-                    )
-                    return None
-                modes[port] = mode
-            for port, spec in target_outputs.items():
-                # The section is fully explicit (§18.1 rule 9): an output left out of
-                # it is refused, Pure Data or not -- read as dropped, a reference to it
-                # would name nothing.
-                if port not in modes:
-                    self.diags.error(
-                        v0.OUTPUT_NOT_LISTED,
-                        f"{where}: its target's output {port!r} is not listed in the "
-                        "outputs section, which lists every one (§18.1)",
-                    )
-                    return None
-                object_bearing = _object_bearing(str((spec or {}).get("type", "")), self.domains)
-                if object_bearing and modes[port] == "drop":
-                    self.diags.error(
-                        v0.OBJECT_OUTPUT_BAD_MODE,
-                        f"{where}: its target's output {port!r} is Object-bearing, so it "
-                        "cannot be dropped; expose it as carry or collect (§18.1)",
-                    )
-                    return None
-            return modes
-        modes = {}
-        for port, spec in target_outputs.items():
-            if port in carry:
-                modes[port] = "carry"
-            elif _object_bearing(str((spec or {}).get("type", "")), self.domains):
-                self.diags.error(
-                    v0.NONCARRY_OBJECT_OUTPUT_UNLISTED,
-                    f"{where} has no outputs section, but its target's output {port!r} is "
-                    "Object-bearing and not carried; v0 requires the section then (§18.2)",
-                )
-                return None
-            else:
-                modes[port] = "drop"
-        return modes
+        if not isinstance(section, dict):
+            return {port: ("carry" if port in carry else "drop") for port in target_outputs}
+        return {port: section[port]["mode"] for port in target_outputs}
 
     def _invoke(self, pname: str, path: NodePath, env: dict, stack: tuple[str, ...]) -> dict:
         """One invocation of a structured node's target at `path`, its inputs already

@@ -1,29 +1,32 @@
 """The one invariant that keeps the reader and `ofplang-validate` from drifting apart.
 
-`test_guards.py` holds the binding and reference guards (`scheduler/guards.py`) to
-validate's codes case by case, and `test_workflow_shapes.py` does the same for the
-shape pass. Neither covers the third layer -- the `outputs` mode guards inside the
-expander (`_fold_modes`, `_loop_modes`, `_exposed_outputs`) -- and that is the layer
-where the two have actually drifted: validate 0.4.1 had to add
-`output_not_exposed` and the required `mode` on an output entry because the reader
-was already refusing documents the front door passed. Every package that holds both
-the front door and the reader then had to require the new validate, which is four
-releases for a patch (schedule, run, ofp, labcode).
-
-So this module pins the invariant itself rather than another list of cases:
-
     for any document, {codes the reader gives} ∩ {validate's vocabulary}
                       ⊆ {codes validate gives}
 
-Read it in both directions. A code of the reader's own -- `unsupported_feature`,
-`loop_count_unknown`, `branch_arm_unknown` -- is the capability gate (design.md D60
-V1, class ②) and is not validate's business, so it is filtered out rather than
-compared. What is left is the vocabulary the reader borrows, and there it must never
-say more than validate does: the reader refusing what the front door accepts is the
-failure this module exists to catch, and the only one that forces a release chain.
+This module was written while the reader still held rules of its own, in three layers
+-- a shape pass, the binding and reference guards, and the `outputs` mode guards
+inside the expander -- each a second implementation of a rule validate already had.
+Two implementations of one rule drift, and the drift is always the same way round:
+the reader refuses what the front door passes, and every package holding both has to
+require the validate that closed the gap. That cost four releases for validate 0.4.1
+(schedule, run, ofp, labcode), which added `output_not_exposed` and the required
+`mode` on an output entry -- neither a new rule, both a reader guard validate had not
+caught up with.
 
-The reader saying *less* than validate is fine and expected -- it refuses only where
-its own reading would drop something (D60 V1), and the front door catches the rest.
+The reader has no rules of its own now (design.md D72): it runs validate and keeps
+the findings whose code is in `guards.REFUSED`, so the invariant holds by
+construction. These tests stay because the construction is what they check. An edit
+that gives the reader a rule again, or widens one it echoes, fails here rather than
+in a user's document a release later.
+
+Read the invariant in both directions. A code of the reader's own --
+`unsupported_feature`, `loop_count_unknown`, `branch_arm_unknown` -- is the capability
+gate (design.md D60 V1, class ②) and is not validate's business, so it is filtered
+out rather than compared. What is left is the vocabulary the reader borrows, and there
+it must never say more than validate does.
+
+The reader saying *less* than validate is fine and expected -- it echoes only the
+codes in `REFUSED`, and the front door catches the rest.
 """
 
 from __future__ import annotations
