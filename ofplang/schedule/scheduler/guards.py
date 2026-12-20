@@ -45,8 +45,23 @@ from ofplang.validate import errors as v0
 #: reader reads, where reading on would cost the document something.
 #:
 #: Grouped by what the reader would otherwise lose. Each group names the reading that
-#: would go wrong, which is the test for whether a code belongs here at all.
+#: would go wrong, which is the test for whether a code belongs here at all. The first
+#: group is the one exception to "a position the reader reads", and says why.
 REFUSED: frozenset[str] = frozenset({
+    # A revision whose rules are not the ones being applied. The reader does not read
+    # `spec_version` -- it has never held a revision of its own -- but every other code
+    # here is a rule *of* a revision, and validate reads a document by the rules of the
+    # revision it implements whatever the document declares (validate `shape.py`). So a
+    # document from a later revision is not misread in one place that can be named: it
+    # is misread throughout, and validate says as much -- "what the document was
+    # written to mean is not known here". Reading on costs the document its meaning,
+    # which is the largest thing it has to lose.
+    #
+    # The reader refused an `unsupported_feature` it could not schedule long before it
+    # refused this (`ofplang.schedule.validation.errors`), which left it turning away
+    # a feature it did not know while planning a *language* it did not know.
+    v0.UNSUPPORTED_SPEC_VERSION,
+
     # A shape the reader would read only partly: a type whose domain it cannot see
     # (so an Object counts as Pure Data and its transport arc disappears), a body or
     # node list it cannot walk (so the workflow comes out with no activities in it),
